@@ -1,0 +1,69 @@
+# RSI via self-play + LoRA on a single consumer GPU (tested target: RTX 4050 Laptop, 6 GB).
+# Everything the loop is allowed to change lives in the *recipe* (rsi/recipe.py), not here.
+# This file holds the experiment's fixed controls.
+
+[run]
+name = "qwen15coder-run1"
+generations = 10
+seed = 0
+runs_dir = "runs"
+research_log = "RESEARCH_LOG.md"
+
+[student]
+backend = "hf"                                 # hf | mock (mock = no GPU, for smoke tests)
+base_model = "Qwen/Qwen2.5-Coder-1.5B-Instruct" # 0.5B for fast iteration; 3B needs train_4bit + short seqs on 6 GB
+train_4bit = true                              # QLoRA (bitsandbytes nf4)
+infer_4bit = false                             # 1.5B fits in bf16 for generation; faster than 4-bit kernels
+gen_batch_size = 16                            # sequences per generate() call; lower if you hit OOM
+
+[eval]
+# FIXED across all generations: greedy decoding, fixed prompt, fixed token cap.
+# This isolates the weight change as the only "intelligence" variable.
+max_new_tokens = 512
+max_val_tasks = 150
+train_probe = 60          # train tasks re-scored each generation to give the Meta-Architect fresh failures
+
+[roles]
+meta_enabled = true       # false = fixed-recipe CONTROL run (plain ReST/STaR iteration). Run both!
+meta_source = "external"  # external = free LLM below | student = the student model designs its own recipe
+critic_llm = true         # static checks always run; this adds the LLM Adversarial Critic
+logger_llm = true
+max_tokens = 4000
+# Endpoints are tried in order; any OpenAI-compatible server works (OpenRouter, Ollama, LM Studio, vLLM, Z.ai).
+[[roles.endpoints]]
+name = "openrouter-glm"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+model = "z-ai/glm-5.2:free"
+
+[[roles.endpoints]]
+name = "openrouter-glm-flash"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+model = "z-ai/glm-4.7-flash:free"
+
+[[roles.endpoints]]
+name = "ollama-local"                 # used only if the free APIs fail; runs while the student is unloaded
+base_url = "http://localhost:11434/v1"
+api_key_env = ""
+model = "qwen2.5-coder:7b"
+
+[data]
+train = "data/splits/train.jsonl"     # exploration: the loop sees tasks, traces, failures
+val = "data/splits/val.jsonl"         # gate: the loop sees only aggregate scores
+# The held-out set lives in sealed/ and is deliberately NOT referenced here.
+
+[sandbox]
+backend = "local"         # docker (recommended: Docker Desktop, --network none) | local (subprocess + timeout)
+image = "python:3.11-slim"
+timeout_s = 6
+workers = 6
+
+[recipe_init]
+# Starting recipe overrides for gen 0 (dotted keys from rsi/recipe.py). Smaller = faster first runs.
+# "propose.n_problems" = 40
+# "solve.k" = 2
+
+[gate]
+min_delta = 0.01          # candidate val pass@1 must beat parent by at least this
+alpha = 0.10              # one-sided sign test on tasks where parent and candidate disagree

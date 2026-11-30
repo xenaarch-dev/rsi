@@ -1,0 +1,8 @@
+# Install PyTorch with CUDA first (Windows/Linux, RTX 40xx):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu124
+transformers>=4.45
+peft>=0.13
+bitsandbytes>=0.45     # QLoRA; has native Windows wheels
+accelerate>=1.0
+datasets>=3.0          # only for scripts/prepare_data.py
+matplotlib>=3.8        # only for scripts/plot_metrics.py

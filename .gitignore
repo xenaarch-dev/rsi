@@ -1,0 +1,12 @@
+runs/
+sealed/results/
+__pycache__/
+*.pyc
+.env
+.venv/
+*.safetensors
+*.bin
+*.pt
+*.gguf
+.env*
+*.key

@@ -1,0 +1,159 @@
+"""One round of self-play data generation with S_n (STaR / ReST-EM / Absolute-Zero style).
+
+1. S_n PROPOSES new problems (statement, signature, reference solution, tests).
+2. Harness VALIDATES each: reference passes its tests AND a null stub fails them.
+3. Harness DEDUPS against each other and against train/val prompts (protects the gate).
+4. S_n SOLVES every problem k times; the sandbox verifies each sample.
+5. Learnability band: keep problems S_n solves sometimes, not never/always.
+6. Accepted (problem, verified solution) pairs + replay become S_n+1's training set.
+"""
+import difflib
+import random
+import re
+
+from . import tasks as T
+
+PROPOSE_FORMAT = """Write your answer in exactly this format:
+### Problem
+<clear statement, including input/output types and edge cases>
+### Signature
+def function_name(args):
+### Reference
+```python
+<complete reference solution>
+```
+### Tests
+```python
+assert function_name(...) == ...
+<4 to 8 assert lines covering edge cases>
+```"""
+
+
+def propose_messages(recipe, examples, topic):
+    shots = "\n\n".join(f"Example problem:\n{e['prompt'].strip()}" for e in examples)
+    user = (f"{recipe['propose']['instructions']}\nTopic: {topic}\n\n{shots}\n\n{PROPOSE_FORMAT}")
+    return [{"role": "system", "content": "You design programming problems with rigorous tests."},
+            {"role": "user", "content": user}]
+
+
+_SEC = re.compile(r"###\s*(Problem|Signature|Reference|Tests)\s*\n(.*?)(?=\n###\s*(?:Problem|Signature|Reference|Tests)\b|\Z)", re.S)
+
+
+def parse_problem(text):
+    secs = {k: v.strip() for k, v in _SEC.findall(text or "")}
+    if not all(k in secs for k in ("Problem", "Signature", "Reference", "Tests")):
+        return None
+    m = re.search(r"def\s+(\w+)\s*\(", secs["Signature"])
+    if not m:
+        return None
+    name = m.group(1)
+    ref = T.extract_code(secs["Reference"])
+    tests = T.extract_code(secs["Tests"])
+    asserts = [l for l in tests.splitlines() if l.strip().startswith("assert") and f"{name}(" in l]
+    if len(asserts) < 3 or f"def {name}" not in ref:
+        return None
+    sig = secs["Signature"].splitlines()[0].strip()
+    return {"prompt": f"{secs['Problem']}\n\n{sig}", "entry_point": name,
+            "tests": "\n".join(asserts), "reference": ref, "source": "synthetic"}
+
+
+def _sim(a, b):
+    """Word-level similarity (char-level quick_ratio overestimates for any same-length English)."""
+    sm = difflib.SequenceMatcher(None, a.split(), b.split(), autojunk=False)
+    return sm.ratio() if sm.real_quick_ratio() > 0.5 and sm.quick_ratio() > 0.5 else 0.0
+
+
+def distinct_n(texts, n=2):
+    grams, total = set(), 0
+    for t in texts:
+        w = t.split()
+        g = list(zip(*[w[i:] for i in range(n)]))
+        grams.update(g); total += len(g)
+    return len(grams) / total if total else 0.0
+
+
+def mean_pairwise_sim(texts, sample=40, rng=None):
+    rng = rng or random.Random(0)
+    t = rng.sample(texts, min(sample, len(texts)))
+    pairs = [(a, b) for i, a in enumerate(t) for b in t[i + 1:]]
+    return sum(difflib.SequenceMatcher(None, a, b).ratio() for a, b in pairs) / len(pairs) if pairs else 0.0
+
+
+def run_selfplay(student, recipe, train, val, sandbox, rng, replay_pool):
+    P, S, F, M = recipe["propose"], recipe["solve"], recipe["filter"], recipe["mix"]
+    st = {}
+
+    # 1-3: propose, validate, dedup
+    synth = []
+    if P["n_problems"] > 0:
+        convs = [propose_messages(recipe, rng.sample(train, min(P["few_shot"], len(train))),
+                                  rng.choice(P["topics"])) for _ in range(P["n_problems"])]
+        raw = [o[0] for o in student.generate(convs, n=1, temperature=P["temperature"], max_new_tokens=1024)]
+        parsed = [p for p in map(parse_problem, raw) if p]
+        st["proposed"] = len(raw)
+        st["parse_ok"] = len(parsed)
+        checks = []
+        for i, p in enumerate(parsed):
+            p["id"] = f"syn{i}"
+            checks.append((f"ref{i}", p, p["reference"]))
+            checks.append((f"stub{i}", p, f"def {p['entry_point']}(*a, **k):\n    return None"))
+        res = sandbox.verify(checks)
+        valid = [p for i, p in enumerate(parsed) if res[f"ref{i}"]["passed"] and not res[f"stub{i}"]["passed"]]
+        st["valid"] = len(valid)
+        st["proposer_invalid_rate"] = round(1 - len(valid) / len(raw), 3) if raw else None
+        known = [t["prompt"] for t in train + val]
+        for p in valid:
+            if any(_sim(p["prompt"], q) >= F["dedup_similarity"] for q in known):
+                continue
+            synth.append(p); known.append(p["prompt"])
+        st["after_dedup"] = len(synth)
+        texts = [p["prompt"] for p in synth]
+        st["synthetic_distinct2"] = round(distinct_n(texts), 3)
+        st["synthetic_mean_pairwise_sim"] = round(mean_pairwise_sim(texts, rng=rng), 3)
+
+    # 4: solve k times
+    pool = synth + (list(train) if M["use_train_set"] else [])
+    outs = student.generate([T.solve_messages(t, S["hint"]) for t in pool], n=S["k"],
+                            temperature=S["temperature"], max_new_tokens=S["max_new_tokens"])
+    pairs = [((ti, j), t, T.extract_code(o)) for ti, (t, os_) in enumerate(zip(pool, outs)) for j, o in enumerate(os_)]
+    res = sandbox.verify([(f"{ti}_{j}", t, c) for (ti, j), t, c in pairs])
+
+    # 5: learnability band + select solutions
+    examples, rates, by_prob = [], [], {}
+    for (ti, j), t, c in pairs:
+        by_prob.setdefault(ti, []).append((res[f"{ti}_{j}"]["passed"], c))
+    syn_rates = []
+    for ti, samples in by_prob.items():
+        t = pool[ti]
+        rate = sum(p for p, _ in samples) / len(samples)
+        rates.append(rate)
+        is_syn = t.get("source") == "synthetic"
+        if is_syn:
+            syn_rates.append(rate)
+        in_band = F["min_pass_rate"] <= rate <= F["max_pass_rate"]
+        if (is_syn or F["apply_band_to_train"]) and not in_band:
+            if is_syn and rate == 0 and F["include_reference_if_unsolved"]:
+                examples.append(T.train_example(t, t["reference"]))
+            continue
+        seen = set()
+        for passed, code in samples:
+            norm = T.normalize_code(code)
+            if passed and norm not in seen and len(seen) < F["max_solutions_per_problem"]:
+                seen.add(norm)
+                examples.append(T.train_example(t, code))
+    st["solve_pass_rate_train"] = round(sum(r for r, t in zip(rates, pool) if t.get("source") != "synthetic")
+                                        / max(1, len(pool) - len(synth)), 3)
+    st["solve_pass_rate_synthetic"] = round(sum(syn_rates) / len(syn_rates), 3) if syn_rates else None
+    st["synthetic_trivial_frac"] = round(sum(r == 1.0 for r in syn_rates) / len(syn_rates), 3) if syn_rates else None
+    st["synthetic_unsolved_frac"] = round(sum(r == 0.0 for r in syn_rates) / len(syn_rates), 3) if syn_rates else None
+    st["fresh_examples"] = len(examples)
+
+    # 6: replay + cap
+    n_replay = int(len(examples) * M["replay_fraction"] / max(1e-9, 1 - M["replay_fraction"]))
+    replay = rng.sample(replay_pool, min(n_replay, len(replay_pool)))
+    data = examples + replay
+    rng.shuffle(data)
+    data = data[:M["max_examples"]]
+    st["replay_examples"] = len(replay)
+    st["train_examples"] = len(data)
+    return examples, data, st
