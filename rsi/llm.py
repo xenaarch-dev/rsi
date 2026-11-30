@@ -29,6 +29,9 @@ class RoleLLM:
             except LLMError as e:
                 errors.append(f"{ep['name']}: {e}")
                 continue
+            finally:
+                if ep.get("unload_after"):
+                    _ollama_unload(ep)
             u = self.usage.setdefault(role, {"in": 0, "out": 0, "calls": 0, "endpoint": ep["name"]})
             u["in"] += tin; u["out"] += tout; u["calls"] += 1; u["endpoint"] = ep["name"]
             return text
@@ -67,6 +70,21 @@ class RoleLLM:
                     continue
                 raise LLMError(repr(e))
         raise LLMError("retries exhausted")
+
+
+def _ollama_unload(ep):
+    """Evict an Ollama model from VRAM right away (keep_alive=0) so it cannot starve the student.
+    Best effort: errors are ignored (e.g. the server was never reachable)."""
+    base = ep["base_url"].rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    body = json.dumps({"model": ep["model"], "keep_alive": 0}).encode()
+    try:
+        req = urllib.request.Request(base + "/api/generate", data=body,
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req, timeout=30).read()
+    except Exception:
+        pass
 
 
 class MockLLM(RoleLLM):

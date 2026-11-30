@@ -47,6 +47,7 @@ name = "ollama-local"                 # used only if the free APIs fail; runs wh
 base_url = "http://localhost:11434/v1"
 api_key_env = ""
 model = "qwen2.5-coder:7b"
+unload_after = true                   # evict from VRAM after every call (keep_alive=0) so LoRA training has the GPU
 
 [data]
 train = "data/splits/train.jsonl"     # exploration: the loop sees tasks, traces, failures
