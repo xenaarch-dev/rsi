@@ -59,6 +59,24 @@ def test_parse_problem_indented_and_multiline_asserts():
     assert r["ref"]["passed"] and not r["stub"]["passed"]
 
 
+def test_parse_problem_typing_preamble():
+    txt = ("### Problem\nSum a list.\n### Signature\ndef total(xs: List[int]) -> int:\n### Reference\n```python\n"
+           "def total(xs: List[int]) -> int:\n    return sum(xs)\n```\n"
+           "### Tests\n```python\nassert total([1, 2]) == 3\nassert total([]) == 0\nassert total([-1]) == -1\n```")
+    p = parse_problem(txt)
+    sb = Sandbox({"backend": "local", "timeout_s": 3, "workers": 2})
+    assert sb.verify([("ref", p, p["reference"])])["ref"]["passed"]
+
+
+def test_selfplay_budget():
+    from rsi.roles import static_checks
+    new, _ = R.apply_changes(R.DEFAULT_RECIPE, {"solve.k": 8, "propose.n_problems": 60})
+    issues = static_checks(R.DEFAULT_RECIPE, new, {"solve.k": 8}, [], max_samples=2500, n_train=474)
+    assert any("exceeds budget 2500" in i for i in issues)
+    small, _ = R.apply_changes(R.DEFAULT_RECIPE, {"solve.k": 2, "propose.n_problems": 20})
+    assert not static_checks(R.DEFAULT_RECIPE, small, {"solve.k": 2}, [], max_samples=2500, n_train=474)
+
+
 def test_full_loop():
     tmp = Path(tempfile.mkdtemp())
     try:

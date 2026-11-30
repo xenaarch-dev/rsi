@@ -67,6 +67,12 @@ image = "python:3.11-slim"
 timeout_s = 6
 workers = 6
 
+[budget]
+# Hard cap on generated solve samples per generation: solve.k * (propose.n_problems + train tasks
+# re-solved). Recipe edits above it are rejected by the static checks, and the Meta-Architect is told
+# the limit. 2500 ~ a few hours of self-play on an RTX 4050 laptop; raise it on faster GPUs.
+max_selfplay_samples = 2500
+
 [recipe_init]
 # Starting recipe overrides for gen 0 (dotted keys from rsi/recipe.py). Smaller = faster first runs.
 # "propose.n_problems" = 40

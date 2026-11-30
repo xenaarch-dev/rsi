@@ -65,7 +65,9 @@ def parse_problem(text):
         return None
     sig = secs["Signature"].splitlines()[0].strip()
     return {"prompt": f"{secs['Problem']}\n\n{sig}", "entry_point": name,
-            "tests": "\n".join(asserts), "reference": ref, "source": "synthetic"}
+            "tests": "\n".join(asserts), "reference": ref, "source": "synthetic",
+            # signatures often use List/Dict/Optional without importing them
+            "preamble": "from typing import *"}
 
 
 def _sim(a, b):

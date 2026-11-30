@@ -115,6 +115,7 @@ def run(cfg, log=print):
     role_cfg = dict(cfg["roles"], _mock=scfg["backend"] == "mock")
     log_path = _p(cfg, cfg["run"]["research_log"])
     metrics_path = rundir / "metrics.jsonl"
+    max_samples = cfg.get("budget", {}).get("max_selfplay_samples", 12000)
 
     def eval_adapter(adapter):
         t0 = time.time()
@@ -165,7 +166,8 @@ def run(cfg, log=print):
                 if cfg["roles"]["meta_source"] == "student":
                     meta_llm = StudentAsLLM(lambda: make_student(scfg, parent["adapter"]))
                 try:
-                    obj, raw = roles.meta_propose(meta_llm, parent, history, cfg["_root"])
+                    obj, raw = roles.meta_propose(meta_llm, parent, history, cfg["_root"],
+                                                  roles.budget_text(max_samples, len(train)))
                 except LLMError as e:
                     obj, raw = None, str(e)
                 rec["meta_raw"] = raw[-4000:] if raw else raw
@@ -174,7 +176,7 @@ def run(cfg, log=print):
                 else:
                     cand_recipe, errs = R.apply_changes(parent["recipe"], obj["changes"])
                     issues = roles.static_checks(parent["recipe"], cand_recipe, obj["changes"],
-                                                 [t["prompt"] for t in train + val])
+                                                 [t["prompt"] for t in train + val], max_samples, len(train))
                     rec["static_issues"] = issues
                     rec["hypothesis"], rec["category"] = obj.get("hypothesis", ""), obj.get("category", "other")
                     d = R.diff(parent["recipe"], cand_recipe)
