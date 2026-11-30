@@ -1,6 +1,10 @@
 """CLI.  python -m rsi run [--config config.toml]   |   python -m rsi status [--config ...]"""
 import argparse
 import json
+import os
+
+# less fragmentation when generation and QLoRA training share one small GPU in a process
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 from .loop import Archive, _p, load_config, run
 

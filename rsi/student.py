@@ -84,19 +84,35 @@ class HFStudent:
             torch.cuda.empty_cache()
 
 
+def _answer_loss(model, ids, att, lab):
+    """Causal-LM loss computed only at answer positions.
+
+    The stock loss materializes fp32 logits over the 152k-token vocab for every position,
+    prompt included (~0.6 GB per 1024-token sequence, plus its gradient), which OOMs a 6 GB GPU.
+    Here the LM head runs only on hidden states whose next token is a label.
+    """
+    import torch
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    h = base.model(input_ids=ids, attention_mask=att).last_hidden_state
+    tgt = lab[:, 1:]
+    keep = tgt != -100
+    logits = base.lm_head(h[:, :-1][keep]).float()
+    return torch.nn.functional.cross_entropy(logits, tgt[keep])
+
+
 def _hf_train(cfg, tc, examples, init_adapter, out_dir, seed):
     import torch
-    from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
+    from peft import LoraConfig, PeftModel, get_peft_model
     t0 = time.time()
     torch.manual_seed(seed)
     if torch.cuda.is_available():  # release the generation model's cached blocks before loading
         gc.collect(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
     tok, model, dtype = _load_base(cfg, cfg.get("train_4bit", True))
-    if cfg.get("train_4bit", True):
-        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
-    else:
-        model.gradient_checkpointing_enable()
-        model.enable_input_require_grads()
+    # Not prepare_model_for_kbit_training: it upcasts every non-quantized weight to fp32 (the
+    # 152k x 1536 embedding alone doubles to ~0.9 GB), which a 6 GB GPU shared with Windows can't spare.
+    # The LoRA weights still train in fp32 under autocast.
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.enable_input_require_grads()
     if init_adapter and tc["init_from"] == "parent":
         model = PeftModel.from_pretrained(model, init_adapter, is_trainable=True)
     else:
@@ -135,7 +151,7 @@ def _hf_train(cfg, tc, examples, init_adapter, out_dir, seed):
             att = torch.tensor([[1] * len(x) + [0] * (L - len(x)) for x, _ in batch])
             dev = model.device if hasattr(model, "device") else "cuda"
             with torch.autocast("cuda", dtype=dtype, enabled=torch.cuda.is_available()):
-                loss = model(input_ids=ids.to(dev), attention_mask=att.to(dev), labels=lab.to(dev)).loss
+                loss = _answer_loss(model, ids.to(dev), att.to(dev), lab.to(dev))
             (loss / accum).backward()
             losses.append(loss.item())
             micro += 1

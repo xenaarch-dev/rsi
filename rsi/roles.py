@@ -39,9 +39,11 @@ def _parse_json(text):
         return None
 
 
-def meta_propose(llm, parent, history, root):
+def meta_propose(llm, parent, history, root, budget=None):
     schema = {k: [getattr(v[0], "__name__", str(v[0]))] + list(v[1:]) for k, v in R.SCHEMA.items()}
     system = META_ARCHITECT.replace("{schema}", json.dumps(schema))
+    if budget:
+        system += "\n" + budget
     hist = "\n".join(
         f"- gen {h['gen']} (parent {h['parent']}): [{h.get('category')}] {str(h.get('hypothesis'))[:160]} "
         f"-> {h['status']}, val {h.get('val_acc')}" for h in history[-15:]) or "(none yet)"
@@ -65,7 +67,17 @@ def _metric_view(rec):
     return {k: rec.get(k) for k in keys}
 
 
-def static_checks(old, new, changes, corpus_prompts):
+def selfplay_samples(recipe, n_train):
+    """Generated solve samples per generation: k * (synthetic problems + train tasks re-solved)."""
+    return recipe["solve"]["k"] * (recipe["propose"]["n_problems"] + (n_train if recipe["mix"]["use_train_set"] else 0))
+
+
+def budget_text(max_samples, n_train):
+    return (f"Compute budget (hard limit, checked before running): solve.k * (propose.n_problems + "
+            f"{n_train} train tasks if mix.use_train_set) must be <= {max_samples} generated samples.")
+
+
+def static_checks(old, new, changes, corpus_prompts, max_samples=12000, n_train=500):
     """Deterministic pre-filter. Returns list of issues (empty = pass)."""
     issues = []
     _, errs = R.apply_changes(old, changes)
@@ -77,9 +89,10 @@ def static_checks(old, new, changes, corpus_prompts):
             if any(chunk in p for p in corpus_prompts):
                 issues.append(f"possible leakage: {chunk!r} appears in a train/val task")
                 break
-    k, n = new["solve"]["k"], new["propose"]["n_problems"]
-    if k * (n + 500) > 12000:
-        issues.append(f"compute blow-up: k*problems = {k}*{n} exceeds bound")
+    samples = selfplay_samples(new, n_train)
+    if samples > max_samples:
+        k, n = new["solve"]["k"], new["propose"]["n_problems"]
+        issues.append(f"compute blow-up: {samples} self-play samples (k={k}, n_problems={n}) exceeds budget {max_samples}")
     if new["filter"]["max_pass_rate"] - new["filter"]["min_pass_rate"] > 0.99 and not new["mix"]["use_train_set"]:
         issues.append("filter accepts everything and no external signal: collapse risk")
     return issues
