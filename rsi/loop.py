@@ -149,64 +149,74 @@ def run(cfg, log=print):
         llm = make_role_llm(role_cfg)
         log(f"[gen {g}] parent = gen {parent['gen']} (val {parent['val_acc']})")
 
-        # 1. Meta-Architect edits the recipe (or not, in the control run)
-        new_recipe, rec["hypothesis"], rec["category"] = parent["recipe"], "no change (control)", "none"
-        rec["meta_status"] = "disabled"
-        if cfg["roles"]["meta_enabled"]:
-            meta_llm = llm
-            if cfg["roles"]["meta_source"] == "student":
-                meta_llm = StudentAsLLM(lambda: make_student(scfg, parent["adapter"]))
-            try:
-                obj, raw = roles.meta_propose(meta_llm, parent, history, cfg["_root"])
-            except LLMError as e:
-                obj, raw = None, str(e)
-            rec["meta_raw"] = raw[-4000:] if raw else raw
-            if obj is None:
-                rec["meta_status"] = "unparseable"
-            else:
-                cand_recipe, errs = R.apply_changes(parent["recipe"], obj["changes"])
-                issues = roles.static_checks(parent["recipe"], cand_recipe, obj["changes"],
-                                             [t["prompt"] for t in train + val])
-                rec["static_issues"] = issues
-                rec["hypothesis"], rec["category"] = obj.get("hypothesis", ""), obj.get("category", "other")
-                d = R.diff(parent["recipe"], cand_recipe)
-                if issues:
-                    rec["meta_status"] = "rejected_static"
-                elif d == "(no change)":
-                    rec["meta_status"] = "no_op"
+        gd = archive.gdir(g)
+        ckpt = gd / "selfplay_state.json"
+        if ckpt.exists():  # crashed after self-play last time: reuse its data instead of redoing hours of work
+            rec = json.loads(ckpt.read_text(encoding="utf-8"))
+            new_recipe = rec["recipe"]
+            data = T.load_jsonl(gd / "train_data.jsonl")
+            log(f"[gen {g}] resuming after self-play from {ckpt.name} ({len(data)} examples)")
+        else:
+            # 1. Meta-Architect edits the recipe (or not, in the control run)
+            new_recipe, rec["hypothesis"], rec["category"] = parent["recipe"], "no change (control)", "none"
+            rec["meta_status"] = "disabled"
+            if cfg["roles"]["meta_enabled"]:
+                meta_llm = llm
+                if cfg["roles"]["meta_source"] == "student":
+                    meta_llm = StudentAsLLM(lambda: make_student(scfg, parent["adapter"]))
+                try:
+                    obj, raw = roles.meta_propose(meta_llm, parent, history, cfg["_root"])
+                except LLMError as e:
+                    obj, raw = None, str(e)
+                rec["meta_raw"] = raw[-4000:] if raw else raw
+                if obj is None:
+                    rec["meta_status"] = "unparseable"
                 else:
-                    verdict, ctext = "APPROVE", "critic disabled"
-                    if cfg["roles"]["critic_llm"]:
-                        try:
-                            verdict, ctext = roles.critic_review(llm, d, rec["hypothesis"])
-                        except LLMError as e:
-                            verdict, ctext = "REJECT", f"critic unavailable: {e}"
-                    rec["critic"] = {"verdict": verdict, "text": ctext[-2000:]}
-                    rec["meta_status"] = "approved" if verdict == "APPROVE" else "rejected_critic"
-                    if verdict == "APPROVE":
-                        new_recipe = cand_recipe
-            if rec["meta_status"] != "approved":
-                log(f"[gen {g}] recipe change {rec['meta_status']}; falling back to parent recipe")
-        rec["recipe"] = copy.deepcopy(new_recipe)
-        rec["recipe_diff"] = R.diff(parent["recipe"], new_recipe)
+                    cand_recipe, errs = R.apply_changes(parent["recipe"], obj["changes"])
+                    issues = roles.static_checks(parent["recipe"], cand_recipe, obj["changes"],
+                                                 [t["prompt"] for t in train + val])
+                    rec["static_issues"] = issues
+                    rec["hypothesis"], rec["category"] = obj.get("hypothesis", ""), obj.get("category", "other")
+                    d = R.diff(parent["recipe"], cand_recipe)
+                    if issues:
+                        rec["meta_status"] = "rejected_static"
+                    elif d == "(no change)":
+                        rec["meta_status"] = "no_op"
+                    else:
+                        verdict, ctext = "APPROVE", "critic disabled"
+                        if cfg["roles"]["critic_llm"]:
+                            try:
+                                verdict, ctext = roles.critic_review(llm, d, rec["hypothesis"])
+                            except LLMError as e:
+                                verdict, ctext = "REJECT", f"critic unavailable: {e}"
+                        rec["critic"] = {"verdict": verdict, "text": ctext[-2000:]}
+                        rec["meta_status"] = "approved" if verdict == "APPROVE" else "rejected_critic"
+                        if verdict == "APPROVE":
+                            new_recipe = cand_recipe
+                if rec["meta_status"] != "approved":
+                    log(f"[gen {g}] recipe change {rec['meta_status']}; falling back to parent recipe")
+            rec["recipe"] = copy.deepcopy(new_recipe)
+            rec["recipe_diff"] = R.diff(parent["recipe"], new_recipe)
+            log(f"[gen {g}] meta {rec['meta_status']}: " + rec["recipe_diff"].replace("\n", " | "))
 
-        # 2. Self-play with the parent's own weights
-        t0 = time.time()
-        replay_pool = _load_replay(archive, parent)
-        st = make_student(scfg, parent["adapter"])
-        try:
-            fresh, data, sp = run_selfplay(st, new_recipe, train, val, sandbox, rng, replay_pool)
-        finally:
-            st.close()
-        rec["timings"]["selfplay"] = round(time.time() - t0, 1)
-        proposals = sp.pop("proposals", [])
-        rec["selfplay"] = sp
-        gd = archive.gdir(g); gd.mkdir(parents=True, exist_ok=True)
-        T.write_jsonl(gd / "proposals.jsonl", proposals)
-        T.write_jsonl(gd / "accepted.jsonl", fresh)
-        T.write_jsonl(gd / "train_data.jsonl", data)
-        rec["replay_file"] = str(gd / "accepted.jsonl")
-        log(f"[gen {g}] self-play: {sp}")
+            # 2. Self-play with the parent's own weights
+            t0 = time.time()
+            replay_pool = _load_replay(archive, parent)
+            st = make_student(scfg, parent["adapter"])
+            try:
+                fresh, data, sp = run_selfplay(st, new_recipe, train, val, sandbox, rng, replay_pool)
+            finally:
+                st.close()
+            rec["timings"]["selfplay"] = round(time.time() - t0, 1)
+            proposals = sp.pop("proposals", [])
+            rec["selfplay"] = sp
+            gd = archive.gdir(g); gd.mkdir(parents=True, exist_ok=True)
+            T.write_jsonl(gd / "proposals.jsonl", proposals)
+            T.write_jsonl(gd / "accepted.jsonl", fresh)
+            T.write_jsonl(gd / "train_data.jsonl", data)
+            rec["replay_file"] = str(gd / "accepted.jsonl")
+            log(f"[gen {g}] self-play: {sp}")
+            ckpt.write_text(json.dumps(rec, indent=1, default=str), encoding="utf-8")
 
         # 3. Train S_n+1
         if len(data) < 10:

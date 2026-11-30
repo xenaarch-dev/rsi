@@ -102,17 +102,17 @@ def _answer_loss(model, ids, att, lab):
 
 def _hf_train(cfg, tc, examples, init_adapter, out_dir, seed):
     import torch
-    from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
+    from peft import LoraConfig, PeftModel, get_peft_model
     t0 = time.time()
     torch.manual_seed(seed)
     if torch.cuda.is_available():  # release the generation model's cached blocks before loading
         gc.collect(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
     tok, model, dtype = _load_base(cfg, cfg.get("train_4bit", True))
-    if cfg.get("train_4bit", True):
-        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
-    else:
-        model.gradient_checkpointing_enable()
-        model.enable_input_require_grads()
+    # Not prepare_model_for_kbit_training: it upcasts every non-quantized weight to fp32 (the
+    # 152k x 1536 embedding alone doubles to ~0.9 GB), which a 6 GB GPU shared with Windows can't spare.
+    # The LoRA weights still train in fp32 under autocast.
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.enable_input_require_grads()
     if init_adapter and tc["init_from"] == "parent":
         model = PeftModel.from_pretrained(model, init_adapter, is_trainable=True)
     else:
