@@ -84,6 +84,22 @@ class HFStudent:
             torch.cuda.empty_cache()
 
 
+def _answer_loss(model, ids, att, lab):
+    """Causal-LM loss computed only at answer positions.
+
+    The stock loss materializes fp32 logits over the 152k-token vocab for every position,
+    prompt included (~0.6 GB per 1024-token sequence, plus its gradient), which OOMs a 6 GB GPU.
+    Here the LM head runs only on hidden states whose next token is a label.
+    """
+    import torch
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    h = base.model(input_ids=ids, attention_mask=att).last_hidden_state
+    tgt = lab[:, 1:]
+    keep = tgt != -100
+    logits = base.lm_head(h[:, :-1][keep]).float()
+    return torch.nn.functional.cross_entropy(logits, tgt[keep])
+
+
 def _hf_train(cfg, tc, examples, init_adapter, out_dir, seed):
     import torch
     from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
@@ -135,7 +151,7 @@ def _hf_train(cfg, tc, examples, init_adapter, out_dir, seed):
             att = torch.tensor([[1] * len(x) + [0] * (L - len(x)) for x, _ in batch])
             dev = model.device if hasattr(model, "device") else "cuda"
             with torch.autocast("cuda", dtype=dtype, enabled=torch.cuda.is_available()):
-                loss = model(input_ids=ids.to(dev), attention_mask=att.to(dev), labels=lab.to(dev)).loss
+                loss = _answer_loss(model, ids.to(dev), att.to(dev), lab.to(dev))
             (loss / accum).backward()
             losses.append(loss.item())
             micro += 1
