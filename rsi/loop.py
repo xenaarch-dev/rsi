@@ -199,8 +199,10 @@ def run(cfg, log=print):
         finally:
             st.close()
         rec["timings"]["selfplay"] = round(time.time() - t0, 1)
+        proposals = sp.pop("proposals", [])
         rec["selfplay"] = sp
         gd = archive.gdir(g); gd.mkdir(parents=True, exist_ok=True)
+        T.write_jsonl(gd / "proposals.jsonl", proposals)
         T.write_jsonl(gd / "accepted.jsonl", fresh)
         T.write_jsonl(gd / "train_data.jsonl", data)
         rec["replay_file"] = str(gd / "accepted.jsonl")

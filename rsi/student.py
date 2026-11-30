@@ -89,6 +89,8 @@ def _hf_train(cfg, tc, examples, init_adapter, out_dir, seed):
     from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
     t0 = time.time()
     torch.manual_seed(seed)
+    if torch.cuda.is_available():  # release the generation model's cached blocks before loading
+        gc.collect(); torch.cuda.empty_cache(); torch.cuda.reset_peak_memory_stats()
     tok, model, dtype = _load_base(cfg, cfg.get("train_4bit", True))
     if cfg.get("train_4bit", True):
         model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)

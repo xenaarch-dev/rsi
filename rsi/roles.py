@@ -50,7 +50,9 @@ def meta_propose(llm, parent, history, root):
     user = (f"## Literature digest\n{_digest(root)}\n\n## recipe.json (version {parent['gen']})\n"
             f"{json.dumps(parent['recipe'], indent=1)}\n\n## Metrics of version {parent['gen']}\n"
             f"{json.dumps(_metric_view(parent), indent=1)}\n\n## History\n{hist}\n\n"
-            f"## Failure traces (exploration set)\n{fails}")
+            f"## Failure traces (exploration set)\n{fails}\n\n"
+            "Respond now with ONLY the JSON object described in the instructions. Keep any analysis "
+            "inside the \"hypothesis\" field; do not write anything before or after the JSON.")
     text = llm.complete("meta", system, user)
     obj = _parse_json(text)
     if not obj or not isinstance(obj.get("changes"), dict):

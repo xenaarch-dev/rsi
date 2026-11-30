@@ -49,8 +49,8 @@ DEFAULT_RECIPE = {
         "lora_r": 16,
         "lora_alpha": 32,
         "max_seq_len": 1024,
-        "batch_size": 4,
-        "grad_accum": 4,
+        "batch_size": 2,        # 4 OOMs on a 6 GB GPU (full-vocab logits in the loss); same effective batch 16
+        "grad_accum": 8,
     },
 }
 
@@ -84,7 +84,7 @@ SCHEMA = {
     "train.lora_r": (int, 4, 64),
     "train.lora_alpha": (int, 4, 128),
     "train.max_seq_len": (int, 256, 2048),
-    "train.batch_size": (int, 1, 8),
+    "train.batch_size": (int, 1, 2),     # capped for 6 GB VRAM; raise on bigger GPUs
     "train.grad_accum": (int, 1, 32),
 }
 
