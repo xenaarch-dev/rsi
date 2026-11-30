@@ -1,6 +1,7 @@
 """End-to-end smoke test: mock student + mock roles + local sandbox, no GPU or network.
 run:  python -m pytest -q tests   (or: python tests/test_smoke.py)
 """
+import json
 import shutil
 import subprocess
 import sys
@@ -14,7 +15,8 @@ from rsi import recipe as R  # noqa: E402
 from rsi.gate import decide, sign_test_p  # noqa: E402
 from rsi.loop import Archive, load_config, run  # noqa: E402
 from rsi.sandbox import Sandbox  # noqa: E402
-from rsi.selfplay import parse_problem  # noqa: E402
+from rsi.mutate import mutants  # noqa: E402
+from rsi.selfplay import format_problem, mutation_scores, parse_problem  # noqa: E402
 
 
 def test_sign_test():
@@ -48,6 +50,34 @@ def test_parse_problem():
     assert p and p["entry_point"] == "dbl" and p["tests"].count("assert") == 3
 
 
+def test_mutants_and_weak_tests():
+    ref = "def count_pos(xs):\n    n = 0\n    for v in xs:\n        if v > 0:\n            n += 1\n    return n"
+    ms = mutants(ref, 6, seed=1)
+    assert ms and all(m != ref for m in ms) and len(set(ms)) == len(ms)
+    sb = Sandbox({"backend": "local", "timeout_s": 3, "workers": 2})
+    strong = {"id": "s", "prompt": "", "entry_point": "count_pos", "reference": ref,
+              "tests": "assert count_pos([1, 0, -1]) == 1\nassert count_pos([0, 0]) == 0\nassert count_pos([2, 3, 1]) == 3"}
+    weak = dict(strong, id="w", tests="assert count_pos([]) == 0\nassert count_pos([-1]) == 0\nassert count_pos([-5, -2]) == 0")
+    sc = mutation_scores([strong, weak], sb, 6, seed=1)
+    assert sc["s"] > sc["w"] and sc["s"] >= 0.5, sc
+
+
+def test_builder_example_roundtrip():
+    txt = ("### Problem\nDouble it.\n### Signature\ndef dbl(x):\n### Reference\n```python\ndef dbl(x):\n    return 2*x\n```\n"
+           "### Tests\n```python\nassert dbl(1) == 2\nassert dbl(0) == 0\nassert dbl(-2) == -4\n```")
+    p = parse_problem(txt)
+    q = parse_problem(format_problem(p))
+    assert q["tests"] == p["tests"] and q["reference"] == p["reference"] and q["prompt"] == p["prompt"]
+
+
+def test_old_recipe_still_loads():
+    old = {s: dict(v) for s, v in R.DEFAULT_RECIPE.items()}
+    del old["filter"]["mutation_n"], old["mix"]["train_proposer"]
+    new, errs = R.apply_changes(old, {"solve.k": 2})
+    assert not errs and new["filter"]["mutation_n"] == 4 and new["mix"]["train_proposer"] is True
+    assert R.diff(old, new).count("+ ") == 1
+
+
 def test_full_loop():
     tmp = Path(tempfile.mkdtemp())
     try:
@@ -64,6 +94,11 @@ def test_full_loop():
         recs = arch.all()
         assert [r["gen"] for r in recs] == [0, 1, 2, 3]
         assert recs[1]["meta_status"] == "approved" and recs[1]["selfplay"]["valid"] > 0
+        sp = recs[1]["selfplay"]
+        assert sp["mutation_mean_score"] is not None and sp["proposer_examples"] > 0, sp
+        acc_rows = [json.loads(l) for l in (tmp / "runs/smoke/gen_001/accepted.jsonl").read_text().splitlines()]
+        assert {r["meta"]["kind"] for r in acc_rows} == {"solve", "propose"}
+        assert not any("_conv" in json.dumps(r) for r in acc_rows)
         lines = (tmp / "runs/smoke/metrics.jsonl").read_text().splitlines()
         assert len(lines) == 4
         log = (tmp / "RESEARCH_LOG.md").read_text()
@@ -74,6 +109,12 @@ def test_full_loop():
         subprocess.run([sys.executable, str(tmp / "scripts/eval_heldout.py"), "--config", str(tmp / "config.toml"),
                         "--champion"], check=True)
         assert (tmp / "sealed/results/smoke").exists()
+        # builder-quality transfer experiment runs on the archived self-play data
+        subprocess.run([sys.executable, str(tmp / "scripts/builder_transfer.py"), "--config", str(tmp / "config.toml"),
+                        "--gens", "1", "3", "--subset", "solve", "--seeds", "0", "1"], check=True, capture_output=True)
+        res = json.loads((tmp / "runs/smoke/builder_transfer/results.json").read_text())
+        assert set(res["summary"]["mean_val_acc"]) == {"1", "3"} and len(res["runs"]) == 4
+        assert "Builder-quality transfer" in (tmp / "RESEARCH_LOG.md").read_text()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -4,14 +4,19 @@
 2. Harness VALIDATES each: reference passes its tests AND a null stub fails them.
 3. Harness DEDUPS against each other and against train/val prompts (protects the gate).
 4. S_n SOLVES every problem k times; the sandbox verifies each sample.
+   Harness MUTATION-TESTS each: tests must catch planted bugs in the reference (weak tests rejected).
 5. Learnability band: keep problems S_n solves sometimes, not never/always.
 6. Accepted (problem, verified solution) pairs + replay become S_n+1's training set.
+7. Builder training: the most learnable valid problems also become (propose prompt -> problem)
+   examples, so S_n+1 is trained to write better problems and tests for S_n+2.
 """
 import difflib
 import random
 import re
 
 from . import tasks as T
+from .mutate import mutants
+from .recipe import with_defaults
 
 PROPOSE_FORMAT = """Write your answer in exactly this format:
 ### Problem
@@ -54,7 +59,30 @@ def parse_problem(text):
         return None
     sig = secs["Signature"].splitlines()[0].strip()
     return {"prompt": f"{secs['Problem']}\n\n{sig}", "entry_point": name,
-            "tests": "\n".join(asserts), "reference": ref, "source": "synthetic"}
+            "tests": "\n".join(asserts), "reference": ref, "source": "synthetic",
+            "statement": secs["Problem"], "signature": sig}
+
+
+def format_problem(p):
+    """Canonical proposer answer for a parsed problem (the target of a builder-training example)."""
+    return (f"### Problem\n{p['statement']}\n### Signature\n{p['signature']}\n"
+            f"### Reference\n```python\n{p['reference'].strip()}\n```\n"
+            f"### Tests\n```python\n{p['tests'].strip()}\n```")
+
+
+def mutation_scores(problems, sandbox, n, seed=0):
+    """{problem id: killed/generated or None if no mutant could be made}. Timeouts count as killed."""
+    checks, owners = [], {}
+    for p in problems:
+        for j, m in enumerate(mutants(p["reference"], n, seed=seed)):
+            key = f"mut_{p['id']}_{j}"
+            checks.append((key, p, m)); owners[key] = p["id"]
+    res = sandbox.verify(checks) if checks else {}
+    made, killed = {}, {}
+    for key, pid in owners.items():
+        made[pid] = made.get(pid, 0) + 1
+        killed[pid] = killed.get(pid, 0) + (not res[key]["passed"])
+    return {p["id"]: (killed[p["id"]] / made[p["id"]] if made.get(p["id"]) else None) for p in problems}
 
 
 def _sim(a, b):
@@ -80,6 +108,7 @@ def mean_pairwise_sim(texts, sample=40, rng=None):
 
 
 def run_selfplay(student, recipe, train, val, sandbox, rng, replay_pool):
+    recipe = with_defaults(recipe)
     P, S, F, M = recipe["propose"], recipe["solve"], recipe["filter"], recipe["mix"]
     st = {}
 
@@ -89,7 +118,12 @@ def run_selfplay(student, recipe, train, val, sandbox, rng, replay_pool):
         convs = [propose_messages(recipe, rng.sample(train, min(P["few_shot"], len(train))),
                                   rng.choice(P["topics"])) for _ in range(P["n_problems"])]
         raw = [o[0] for o in student.generate(convs, n=1, temperature=P["temperature"], max_new_tokens=1024)]
-        parsed = [p for p in map(parse_problem, raw) if p]
+        parsed = []
+        for conv, text in zip(convs, raw):
+            p = parse_problem(text)
+            if p:
+                p["_conv"] = conv  # kept for builder training; stripped before anything is written
+                parsed.append(p)
         st["proposed"] = len(raw)
         st["parse_ok"] = len(parsed)
         checks = []
@@ -101,6 +135,17 @@ def run_selfplay(student, recipe, train, val, sandbox, rng, replay_pool):
         valid = [p for i, p in enumerate(parsed) if res[f"ref{i}"]["passed"] and not res[f"stub{i}"]["passed"]]
         st["valid"] = len(valid)
         st["proposer_invalid_rate"] = round(1 - len(valid) / len(raw), 3) if raw else None
+        if F["mutation_n"] > 0 and valid:
+            scores = mutation_scores(valid, sandbox, F["mutation_n"], seed=rng.randint(0, 10**9))
+            for p in valid:
+                p["mutation_score"] = scores[p["id"]]
+            scored = [v for v in scores.values() if v is not None]
+            st["mutation_mean_score"] = round(sum(scored) / len(scored), 3) if scored else None
+            st["mutation_untestable"] = sum(v is None for v in scores.values())
+            # no mutable site (e.g. `return x`) -> nothing to measure; keep it rather than guess
+            valid = [p for p in valid if scores[p["id"]] is None or scores[p["id"]] >= F["min_mutation_score"]]
+            st["mutation_rejected"] = st["valid"] - len(valid)
+            st["valid_after_mutation"] = len(valid)
         known = [t["prompt"] for t in train + val]
         for p in valid:
             if any(_sim(p["prompt"], q) >= F["dedup_similarity"] for q in known):
@@ -119,7 +164,7 @@ def run_selfplay(student, recipe, train, val, sandbox, rng, replay_pool):
     res = sandbox.verify([(f"{ti}_{j}", t, c) for (ti, j), t, c in pairs])
 
     # 5: learnability band + select solutions
-    examples, rates, by_prob = [], [], {}
+    examples, rates, by_prob, builder_pool = [], [], {}, []
     for (ti, j), t, c in pairs:
         by_prob.setdefault(ti, []).append((res[f"{ti}_{j}"]["passed"], c))
     syn_rates = []
@@ -130,17 +175,31 @@ def run_selfplay(student, recipe, train, val, sandbox, rng, replay_pool):
         is_syn = t.get("source") == "synthetic"
         if is_syn:
             syn_rates.append(rate)
+            if F["min_pass_rate"] <= rate <= F["max_pass_rate"] and 0 < rate < 1:
+                builder_pool.append((abs(rate - 0.5), -(t.get("mutation_score") or 0), ti, t))
         in_band = F["min_pass_rate"] <= rate <= F["max_pass_rate"]
         if (is_syn or F["apply_band_to_train"]) and not in_band:
             if is_syn and rate == 0 and F["include_reference_if_unsolved"]:
-                examples.append(T.train_example(t, t["reference"]))
+                examples.append(dict(T.train_example(t, t["reference"]),
+                                         meta={"kind": "solve", "source": "synthetic_reference"}))
             continue
         seen = set()
         for passed, code in samples:
             norm = T.normalize_code(code)
             if passed and norm not in seen and len(seen) < F["max_solutions_per_problem"]:
                 seen.add(norm)
-                examples.append(T.train_example(t, code))
+                examples.append(dict(T.train_example(t, code),
+                                     meta={"kind": "solve", "source": t.get("source", "")}))
+    # 7: builder training. Most learnable first (pass rate nearest 0.5), then strongest tests.
+    n_builder = 0
+    if M["train_proposer"] and M["proposer_examples"] > 0:
+        for _, _, _, t in sorted(builder_pool, key=lambda x: x[:3])[:M["proposer_examples"]]:
+            examples.append({"messages": t["_conv"] + [{"role": "assistant", "content": format_problem(t)}],
+                             "meta": {"kind": "propose", "source": "synthetic"}})
+            n_builder += 1
+    st["proposer_examples"] = n_builder
+    for t in synth:
+        t.pop("_conv", None)
     st["solve_pass_rate_train"] = round(sum(r for r, t in zip(rates, pool) if t.get("source") != "synthetic")
                                         / max(1, len(pool) - len(synth)), 3)
     st["solve_pass_rate_synthetic"] = round(sum(syn_rates) / len(syn_rates), 3) if syn_rates else None

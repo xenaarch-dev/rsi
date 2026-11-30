@@ -264,6 +264,8 @@ def _entry(rec, parent, summary):
             ("sign test", f"wins {gate.get('wins')} / losses {gate.get('losses')}, p={gate.get('p_value')}"),
             ("synthetic proposed / valid / kept", f"{sp.get('proposed')} / {sp.get('valid')} / {sp.get('after_dedup')}"),
             ("proposer invalid rate", sp.get("proposer_invalid_rate")),
+            ("mutation score mean / rejected for weak tests", f"{sp.get('mutation_mean_score')} / {sp.get('mutation_rejected')}"),
+            ("builder (proposer) training examples", sp.get("proposer_examples")),
             ("synthetic distinct-2 / pairwise sim", f"{sp.get('synthetic_distinct2')} / {sp.get('synthetic_mean_pairwise_sim')}"),
             ("training examples (fresh + replay)", f"{sp.get('fresh_examples')} + {sp.get('replay_examples')}"),
             ("loss first -> last", f"{ts.get('loss_first')} -> {ts.get('loss_last')}"),
