@@ -44,6 +44,7 @@ class RoleLLM:
         body = json.dumps({
             "model": ep["model"], "max_tokens": max_tokens, "temperature": ep.get("temperature", 0.3),
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            **ep.get("extra_body", {}),  # provider-specific fields, e.g. disabling thinking
         }).encode()
         headers = {"Content-Type": "application/json"}
         if key:

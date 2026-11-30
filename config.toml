@@ -35,6 +35,7 @@ name = "abliteration-glm"             # GLM-5.3 "Abliterated Large v2"; paid aft
 base_url = "https://api.abliteration.ai/v1"
 api_key_env = "ABLITERATION_API_KEY"
 model = "abliterated-model-large-v2"
+extra_body = { thinking = { type = "disabled" } }   # with thinking on, GLM spends the whole token cap reasoning and never emits the JSON
 
 [[roles.endpoints]]
 name = "openrouter-nemotron-ultra"    # z-ai/glm-5.2:free and glm-4.7-flash:free were withdrawn (HTTP 404, paid only)
