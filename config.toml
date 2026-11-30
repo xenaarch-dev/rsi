@@ -31,6 +31,12 @@ logger_llm = true
 max_tokens = 4000
 # Endpoints are tried in order; any OpenAI-compatible server works (OpenRouter, Ollama, LM Studio, vLLM, Z.ai).
 [[roles.endpoints]]
+name = "abliteration-glm"             # GLM-5.3 "Abliterated Large v2"; paid after free promo credit ($3/$5 per 1M in/out)
+base_url = "https://api.abliteration.ai/v1"
+api_key_env = "ABLITERATION_API_KEY"
+model = "abliterated-model-large-v2"
+
+[[roles.endpoints]]
 name = "openrouter-nemotron-ultra"    # z-ai/glm-5.2:free and glm-4.7-flash:free were withdrawn (HTTP 404, paid only)
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"

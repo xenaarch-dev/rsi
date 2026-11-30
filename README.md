@@ -2,7 +2,7 @@
 
 This starter tests one question: can a small open model write its own training data, check it with a deterministic verifier, fine-tune itself, and come out measurably better on a sealed benchmark it never saw? And when it stops improving, why?
 
-It is set up for free compute: your RTX 4050 (6 GB) for the student model, and free models (Nemotron 3 Ultra / Gemma 4 31B on OpenRouter, or local Ollama) for the outer-loop roles. No Claude credits are used.
+It is set up for free compute: your RTX 4050 (6 GB) for the student model, and hosted or local models for the outer-loop roles, tried in order: abliteration.ai GLM-5.3 "Abliterated Large v2" (free promo credit, then paid), free Nemotron 3 Ultra / Gemma 4 31B on OpenRouter, then local Ollama. No Claude credits are used.
 
 ## How one generation works
 
