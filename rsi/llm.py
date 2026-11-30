@@ -1,6 +1,6 @@
 """Client for the outer-loop roles (Meta-Architect, Critic, Logger) on free/open models.
 
-Any OpenAI-compatible endpoint works: OpenRouter free models (e.g. z-ai/glm-5.2:free), Ollama,
+Any OpenAI-compatible endpoint works: OpenRouter free models (e.g. nvidia/nemotron-3-ultra-550b-a55b:free), Ollama,
 LM Studio, vLLM, Z.ai. Endpoints are tried in order with backoff, so a free-tier rate limit
 falls through to the next one (e.g. local Ollama). Token usage is metered per role.
 """

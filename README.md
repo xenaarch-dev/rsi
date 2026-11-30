@@ -2,13 +2,13 @@
 
 This starter tests one question: can a small open model write its own training data, check it with a deterministic verifier, fine-tune itself, and come out measurably better on a sealed benchmark it never saw? And when it stops improving, why?
 
-It is set up for free compute: your RTX 4050 (6 GB) for the student model, and free models (GLM 5.2 on OpenRouter, or local Ollama) for the outer-loop roles. No Claude credits are used.
+It is set up for free compute: your RTX 4050 (6 GB) for the student model, and free models (Nemotron 3 Ultra / Gemma 4 31B on OpenRouter, or local Ollama) for the outer-loop roles. No Claude credits are used.
 
 ## How one generation works
 
 ```
 S_n = Qwen2.5-Coder-1.5B + LoRA adapter_n + recipe_n
- 1. Meta-Architect (free GLM)  reads recipe_n, metrics, failure traces, history, literature digest
+ 1. Meta-Architect (free LLM)  reads recipe_n, metrics, failure traces, history, literature digest
                                -> proposes a recipe edit + hypothesis (JSON, schema-bounded)
  2. Static checks + Adversarial Critic   reject leakage, compute blow-ups, verifier bypasses
  3. Self-play with S_n's own weights:
