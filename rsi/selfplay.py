@@ -7,6 +7,7 @@
 5. Learnability band: keep problems S_n solves sometimes, not never/always.
 6. Accepted (problem, verified solution) pairs + replay become S_n+1's training set.
 """
+import ast
 import difflib
 import random
 import re
@@ -49,7 +50,17 @@ def parse_problem(text):
     name = m.group(1)
     ref = T.extract_code(secs["Reference"])
     tests = T.extract_code(secs["Tests"])
-    asserts = [l for l in tests.splitlines() if l.strip().startswith("assert") and f"{name}(" in l]
+    # Keep stand-alone assert statements only: strip indentation (asserts inside `def test_...():`
+    # or `if __name__ ...:` blocks) and drop lines that don't parse alone (multi-line asserts).
+    asserts = []
+    for l in tests.splitlines():
+        l = l.strip()
+        if l.startswith("assert") and f"{name}(" in l:
+            try:
+                ast.parse(l)
+            except SyntaxError:
+                continue
+            asserts.append(l)
     if len(asserts) < 3 or f"def {name}" not in ref:
         return None
     sig = secs["Signature"].splitlines()[0].strip()
@@ -89,7 +100,13 @@ def run_selfplay(student, recipe, train, val, sandbox, rng, replay_pool):
         convs = [propose_messages(recipe, rng.sample(train, min(P["few_shot"], len(train))),
                                   rng.choice(P["topics"])) for _ in range(P["n_problems"])]
         raw = [o[0] for o in student.generate(convs, n=1, temperature=P["temperature"], max_new_tokens=1024)]
-        parsed = [p for p in map(parse_problem, raw) if p]
+        log = [{"raw": r, "parsed": False} for r in raw]  # diagnostics -> gen_XXX/proposals.jsonl
+        parsed = []
+        for ri, r in enumerate(raw):
+            p = parse_problem(r)
+            if p:
+                p["_raw_index"] = ri
+                parsed.append(p)
         st["proposed"] = len(raw)
         st["parse_ok"] = len(parsed)
         checks = []
@@ -99,6 +116,13 @@ def run_selfplay(student, recipe, train, val, sandbox, rng, replay_pool):
             checks.append((f"stub{i}", p, f"def {p['entry_point']}(*a, **k):\n    return None"))
         res = sandbox.verify(checks)
         valid = [p for i, p in enumerate(parsed) if res[f"ref{i}"]["passed"] and not res[f"stub{i}"]["passed"]]
+        for i, p in enumerate(parsed):
+            ref, stub = res[f"ref{i}"], res[f"stub{i}"]
+            log[p.pop("_raw_index")].update(
+                parsed=True, entry_point=p["entry_point"], n_asserts=p["tests"].count("\n") + 1,
+                ref_status=ref["status"], ref_err=ref["err"][-300:], stub_status=stub["status"],
+                valid=ref["passed"] and not stub["passed"])
+        st["proposals"] = log
         st["valid"] = len(valid)
         st["proposer_invalid_rate"] = round(1 - len(valid) / len(raw), 3) if raw else None
         known = [t["prompt"] for t in train + val]

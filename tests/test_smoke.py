@@ -48,6 +48,17 @@ def test_parse_problem():
     assert p and p["entry_point"] == "dbl" and p["tests"].count("assert") == 3
 
 
+def test_parse_problem_indented_and_multiline_asserts():
+    txt = ("### Problem\nDouble it.\n### Signature\ndef dbl(x):\n### Reference\n```python\ndef dbl(x):\n    return 2*x\n```\n"
+           "### Tests\n```python\ndef test_dbl():\n    assert dbl(1) == 2\n    assert dbl(0) == 0\n"
+           "    assert dbl(\n        3) == 6\n    assert dbl(-2) == -4\n\nif __name__ == '__main__':\n    test_dbl()\n```")
+    p = parse_problem(txt)
+    assert p and p["tests"].splitlines() == ["assert dbl(1) == 2", "assert dbl(0) == 0", "assert dbl(-2) == -4"]
+    sb = Sandbox({"backend": "local", "timeout_s": 3, "workers": 2})
+    r = sb.verify([("ref", p, p["reference"]), ("stub", p, "def dbl(*a, **k):\n    return None")])
+    assert r["ref"]["passed"] and not r["stub"]["passed"]
+
+
 def test_full_loop():
     tmp = Path(tempfile.mkdtemp())
     try:
