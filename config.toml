@@ -75,8 +75,9 @@ max_selfplay_samples = 2500
 
 [recipe_init]
 # Starting recipe overrides for gen 0 (dotted keys from rsi/recipe.py). Smaller = faster first runs.
-# "propose.n_problems" = 40
-# "solve.k" = 2
+# k * (100 + 474 train tasks) = 1148 samples, ~40 min of self-play on the RTX 4050 (budget cap is 2500)
+"propose.n_problems" = 100
+"solve.k" = 2
 
 [gate]
 min_delta = 0.01          # candidate val pass@1 must beat parent by at least this
