@@ -14,15 +14,40 @@ S_n = Qwen2.5-Coder-1.5B + LoRA adapter_n + recipe_n
  3. Self-play with S_n's own weights:
       propose 200 new problems (statement, reference, tests)
       validate: reference passes AND a null stub fails; dedup against train/val
+      mutation-test: the tests must catch planted bugs in the reference (weak tests rejected)
       solve every problem k times; sandbox verifies each sample
       keep problems in the learnability band (solved sometimes, not always)
  4. QLoRA-train adapter_n+1 on verified pairs + replay of earlier verified data
+      + builder examples: the most learnable problems S_n wrote, so S_n+1 also learns to WRITE
+        problems and tests (the part that builds S_n+2), not only to solve them
  5. Gate: greedy val pass@1, paired sign test vs S_n. Promote or archive as rejected
  6. Research Logger writes the RESEARCH_LOG.md entry; harness appends an exact metrics table
 Every 5-10 generations, YOU run scripts/eval_heldout.py on the sealed set.
 ```
 
-What makes this RSI rather than plain search: the data that trains S_n+1 is written and solved by S_n itself, so any capability gain compounds into better data next round. The Meta-Architect is a fixed external model, so to attribute gains honestly you run a **control** with `--set roles.meta_enabled=false` (plain STaR/ReST iteration on a fixed recipe). For a fully self-referential variant, `--set roles.meta_source=student` makes the student design its own recipe.
+What makes this RSI rather than plain search (and how we test it): the data that trains S_n+1 is written and solved by S_n itself, so any capability gain compounds into better data next round. The Meta-Architect is a fixed external model, so to attribute gains honestly you run a **control** with `--set roles.meta_enabled=false` (plain STaR/ReST iteration on a fixed recipe). For a fully self-referential variant, `--set roles.meta_source=student` makes the student design its own recipe.
+
+### Is the builder improving? (the RSI test)
+
+"S_n+1 beats S_n" alone is iterated self-training. The stronger claim is that the improved model is a better *builder*: its self-play data trains a better student than earlier generations' data did. `scripts/builder_transfer.py` tests this with everything else frozen: equal-size samples of the data from two or more generations, a fresh LoRA from base for each, same recipe and seeds, evaluated on val.
+
+```bash
+python scripts/builder_transfer.py --run qwen15coder-run1 --gens 1 3            # after >= 3 generations
+python scripts/builder_transfer.py --run qwen15coder-run1 --gens 1 3 5 --seeds 0 1
+```
+
+A rising "mean val pass@1" column across generations is the RSI signal; a flat one means gains come from the solver only. The script warns when two generations were built by the same model (rejected generations keep the old champion as builder). Each (generation, seed) costs one LoRA training plus one val eval.
+
+### Two safeguards for self-written data
+
+| Recipe key | Default | What it does |
+|---|---|---|
+| `filter.mutation_n` | 4 | Plants this many single-point bugs (flipped comparisons, swapped operators, off-by-one constants) in each synthetic reference. `0` turns the check off (the original behaviour). |
+| `filter.min_mutation_score` | 0.5 | Share of planted bugs the problem's tests must catch. Some mutants are equivalent to the original, so keep this well below 1. |
+| `mix.train_proposer` | true | Adds (propose prompt -> problem + reference + tests) examples for valid, mutation-tested, learnable problems. `false` = solver-only training (the original behaviour). |
+| `mix.proposer_examples` | 60 | Cap per generation, most learnable first (pass rate nearest 0.5, then strongest tests). |
+
+All four are in the recipe schema, so the Meta-Architect can tune them. Old runs resume fine: missing keys take the defaults. To reproduce the original solver-only loop as a control: `--set recipe.filter.mutation_n=0 --set recipe.mix.train_proposer=false`.
 
 ## Guardrails from the research plan
 
@@ -85,16 +110,21 @@ Docker: install Docker Desktop, `docker pull python:3.11-slim`, set `sandbox.bac
 config.toml            fixed experiment controls (model, eval budget, gate, roles, sandbox)
 rsi/recipe.py          the self-modifiable recipe + its bounds
 rsi/loop.py            generation loop, archive, eval, logging
-rsi/selfplay.py        propose -> validate -> dedup -> solve k -> band filter -> data
+rsi/selfplay.py        propose -> validate -> mutation-test -> dedup -> solve k -> band filter -> data (+ builder examples)
+rsi/mutate.py          AST mutants of a reference solution (for test-strength checks)
 rsi/student.py         HF generation + QLoRA training (and a CPU mock)
 rsi/roles.py           Meta-Architect / Critic / Logger prompts and parsing
 rsi/llm.py             OpenAI-compatible client for free models, with fallback chain
 rsi/gate.py            sign-test promotion gate
 rsi/sandbox.py, rsi/batch_runner.py   verifier
-scripts/               prepare_data, eval_heldout (manual), plot_metrics
+scripts/               prepare_data, eval_heldout (manual), plot_metrics, builder_transfer (RSI test)
 literature/digest.md   paper lessons injected into the Meta-Architect's context
 runs/<name>/gen_XXX/   adapter, recipe.json, record.json, accepted.jsonl, train_data.jsonl
 ```
+
+## Future idea (not implemented): split-verifier swarm
+
+From the s3 paper (cooperative multi-agent RL, arXiv 2611.08615): shard each problem's tests across N copies of the student, so each agent can run only its own shard, and give the team one shared reward when any agent's code passes all shards. Agents must share failing cases; the harness executes every shared case and marks it verified or false, so agents cannot mislead each other. Winning team solutions would be distilled into the solo successor. It is a separate research direction, not needed for the core RSI claim, so it stays out until the builder-transfer experiment has a result.
 
 ## Known limits
 

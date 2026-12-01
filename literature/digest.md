@@ -18,3 +18,5 @@ Keep this short: it is pasted into a free model's context. Lessons, not abstract
 - A proposer whose tests are wrong poisons data; reference-must-pass and stub-must-fail checks catch most of this.
 - Replaying earlier verified data limits forgetting; too much replay slows adaptation.
 - More samples (k) per problem means more GPU time; report it as compute, not as cleverness.
+- Weak self-written tests let wrong code count as verified. `filter.mutation_n` / `filter.min_mutation_score` reject problems whose tests miss planted bugs; a high `mutation_rejected` count means the proposer writes loose tests.
+- `mix.train_proposer` trains the student to write problems too (the builder). Too many proposer examples can crowd out solve examples; watch val when raising `mix.proposer_examples`.

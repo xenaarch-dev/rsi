@@ -32,11 +32,15 @@ DEFAULT_RECIPE = {
         "max_solutions_per_problem": 2,
         "dedup_similarity": 0.85,
         "include_reference_if_unsolved": False,  # learn from own proposer's reference solution
+        "mutation_n": 4,          # bugs planted in each synthetic reference (0 = mutation check off)
+        "min_mutation_score": 0.5,  # tests must catch at least this share of the planted bugs
     },
     "mix": {
         "use_train_set": True,
         "replay_fraction": 0.3,  # share of examples drawn from earlier accepted data
         "max_examples": 1500,
+        "train_proposer": True,   # also train S_n+1 to WRITE problems+tests (the builder), not just solve
+        "proposer_examples": 60,  # cap on proposer examples per generation (most learnable first)
     },
     "train": {
         "init_from": "base",    # base (ReST-EM style, re-train from base each gen) | parent
@@ -67,9 +71,13 @@ SCHEMA = {
     "filter.max_solutions_per_problem": (int, 1, 4),
     "filter.dedup_similarity": (float, 0.5, 1.0),
     "filter.include_reference_if_unsolved": (bool,),
+    "filter.mutation_n": (int, 0, 10),
+    "filter.min_mutation_score": (float, 0.0, 1.0),
     "mix.use_train_set": (bool,),
     "mix.replay_fraction": (float, 0.0, 0.9),
     "mix.max_examples": (int, 50, 5000),
+    "mix.train_proposer": (bool,),
+    "mix.proposer_examples": (int, 0, 400),
     "train.init_from": (str, ["base", "parent"]),
     "train.lr": (float, 1e-5, 1e-3),
     "train.epochs": (int, 1, 3),
@@ -81,11 +89,18 @@ SCHEMA = {
 }
 
 
+def with_defaults(recipe):
+    """Fill keys added after a run started (older archived recipes lack them)."""
+    new = copy.deepcopy(recipe)
+    for section, fields in DEFAULT_RECIPE.items():
+        for field, value in fields.items():
+            new.setdefault(section, {}).setdefault(field, copy.deepcopy(value))
+    return new
+
+
 def get(recipe, key):
-    node = recipe
-    for part in key.split("."):
-        node = node[part]
-    return node
+    section, field = key.split(".")
+    return recipe.get(section, {}).get(field, DEFAULT_RECIPE[section][field])
 
 
 def validate_change(key, value):
@@ -113,7 +128,7 @@ def validate_change(key, value):
 
 def apply_changes(recipe, changes):
     """Validate and apply {dotted_key: value}. Returns (new_recipe, errors)."""
-    new = copy.deepcopy(recipe)
+    new = with_defaults(recipe)
     errors = []
     for key, value in (changes or {}).items():
         err = validate_change(key, value)
